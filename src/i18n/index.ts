@@ -651,6 +651,12 @@ function detectLocale(): string {
 
 let currentLocale = detectLocale();
 
+/** 按 locale 缓存 en 与覆盖表的合并结果，避免每次 t() 都重新 merge */
+const mergedByLocale = new Map<string, TranslationStrings>();
+let currentTranslations: TranslationStrings = mergeForLocale(currentLocale);
+/** 当前 locale 下 path → 模板字符串 的缓存，t() 热路径只剩一次 Map 查找 */
+let templateCache = new Map<string, string>();
+
 /** 获取当前 locale（如 "zh-CN"、"en"） */
 export function getLocale(): string {
 	return currentLocale;
@@ -663,23 +669,21 @@ export function isZhLocale(): boolean {
 
 export function setLocale(locale: string): void {
 	currentLocale = locale;
+	currentTranslations = mergeForLocale(locale);
+	templateCache = new Map();
 }
 
-function getTranslations(): TranslationStrings {
-	const localeVariants = [currentLocale];
-	const base = currentLocale.split("-")[0];
-	if (base && base !== currentLocale) {
-		localeVariants.push(base);
+function mergeForLocale(locale: string): TranslationStrings {
+	const cached = mergedByLocale.get(locale);
+	if (cached) {
+		return cached;
 	}
 
-	for (const variant of localeVariants) {
-		const override = translations[variant];
-		if (override) {
-			return merge(en, override);
-		}
-	}
-
-	return en;
+	const base = locale.split("-")[0];
+	const override = translations[locale] ?? (base && base !== locale ? translations[base] : undefined);
+	const merged = override ? merge(en, override) : en;
+	mergedByLocale.set(locale, merged);
+	return merged;
 }
 
 function merge(base: TranslationStrings, override: DeepPartial<TranslationStrings>): TranslationStrings {
@@ -697,15 +701,21 @@ function merge(base: TranslationStrings, override: DeepPartial<TranslationString
 }
 
 function t(path: string, ...args: (string | number)[]): string {
-	const keys = path.split(".");
-	const translations = getTranslations();
-	let value = resolve(translations as unknown as Record<string, unknown>, keys);
+	let value = templateCache.get(path);
 	if (value === undefined) {
-		value = resolve(en as unknown as Record<string, unknown>, keys) ?? path;
+		const keys = path.split(".");
+		value = resolve(currentTranslations as unknown as Record<string, unknown>, keys);
+		if (value === undefined) {
+			value = resolve(en as unknown as Record<string, unknown>, keys) ?? path;
+		}
+		templateCache.set(path, value);
 	}
-	args.forEach((arg) => {
-		value = value!.replace("{}", String(arg));
-	});
+	if (args.length === 0) {
+		return value;
+	}
+	for (const arg of args) {
+		value = value.replace("{}", String(arg));
+	}
 	return value;
 }
 

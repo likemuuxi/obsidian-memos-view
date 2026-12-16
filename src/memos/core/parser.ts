@@ -3,7 +3,8 @@ import type { MemoEntry } from "../../types";
 
 const DATE_IN_FILE_NAME = /(\d{4})-(\d{2})-(\d{2})/;
 const TAG_PATTERN = /(^|\s)#([\p{L}\p{N}_/-]+)/gu;
-const TOP_LEVEL_LIST_ITEM_PATTERN = /^[-*+]\s+/m;
+/** 逐行判定顶层列表项;输入为单行(无换行),不需要多行标志 */
+const TOP_LEVEL_LIST_ITEM_PATTERN = /^[-*+]\s+/;
 const STATUS_MARKER_PATTERN = /\[(deleted|archived|pinned)::(\d{14})\]/gi;
 
 export type MemoStatusKey = "deleted" | "archived" | "pinned";
@@ -22,169 +23,160 @@ export interface MemoBlockRange {
 }
 
 export function parseDailyNoteToMemos(file: TFile, content: string, timestampFormat: string, readHeading?: string): MemoEntry[] {
-	const { frontmatter, body } = splitFrontmatter(content);
-	let normalizedBody = body.replace(/\r\n/g, "\n").trim();
+	const { body: normalizedBody, bodyLineOffset, ranges } = scanNoteBody(content);
 	if (!normalizedBody) {
 		return [];
 	}
 
+	// 指定标题时只保留该标题节内的块;sourceIndex 始终按全文块序号编号,
+	// 与 locateMemoBlock 用 getMemoBlockRanges(全文)[sourceIndex] 定位的方式保持一致
+	let lineFilter: ((line: number) => boolean) | null = null;
 	const headingTrimmed = readHeading?.trim();
 	if (headingTrimmed) {
-		normalizedBody = extractSectionUnderHeading(normalizedBody, headingTrimmed);
-		if (!normalizedBody) {
+		const section = findHeadingSectionRange(normalizedBody, headingTrimmed);
+		if (!section) {
 			return [];
 		}
+		const startLine = countNewlines(normalizedBody.slice(0, section.start));
+		const endLine = countNewlines(normalizedBody.slice(0, section.end)) + 1;
+		lineFilter = (line) => line >= startLine && line < endLine;
 	}
 
 	const fileDayTimestamp = getFileDayTimestamp(file);
 	const dayKey = formatDayKey(fileDayTimestamp);
-	const bodyLineOffset = getBodyLineOffset(content);
-	const contentForBlockParsing = frontmatter ? `${frontmatter}\n\n${normalizedBody}` : normalizedBody;
-	const blocks = getMemoBlockRanges(contentForBlockParsing)
-		.map((block, sourceIndex) => {
-			const parsedBlock = parseMemoBlock(block.raw, timestampFormat);
-			if (!parsedBlock) {
-				return null;
-			}
+	const memos: MemoEntry[] = [];
 
-			const createdAt = createMemoTimestamp(fileDayTimestamp, parsedBlock.timestampLabel);
-			return {
-				sourceIndex,
-				sourceLine: bodyLineOffset + block.line,
-				content: parsedBlock.content,
-				timestampLabel: parsedBlock.timestampLabel,
-				createdAt,
-				deletedAt: parsedBlock.deletedAt,
-				archivedAt: parsedBlock.archivedAt,
-				pinnedAt: parsedBlock.pinnedAt,
-			};
-		})
-		.filter(
-			(
-				block,
-			): block is {
-				sourceIndex: number;
-				sourceLine: number;
-				content: string;
-				timestampLabel: string;
-				createdAt: number;
-				deletedAt: string | null;
-				archivedAt: string | null;
-				pinnedAt: string | null;
-			} => Boolean(block),
-		);
+	for (let sourceIndex = 0; sourceIndex < ranges.length; sourceIndex++) {
+		const block = ranges[sourceIndex];
+		if (!block || (lineFilter && !lineFilter(block.line))) {
+			continue;
+		}
 
-	return blocks.map((block, index) => ({
-		id: `${file.path}::${index}`,
-		content: block.content,
-		sourcePath: file.path,
-		sourceBasename: file.basename,
-		sourceIndex: block.sourceIndex,
-		sourceLine: block.sourceLine,
-		tags: extractTags(block.content),
-		createdAt: block.createdAt,
-		createdLabel: block.timestampLabel,
-		updatedAt: file.stat.mtime,
-		dayKey,
-		deletedAt: block.deletedAt,
-		archivedAt: block.archivedAt,
-		pinnedAt: block.pinnedAt,
-	}));
+		const parsedBlock = parseMemoBlock(block.raw, timestampFormat);
+		if (!parsedBlock) {
+			continue;
+		}
+
+		memos.push({
+			id: `${file.path}::${memos.length}`,
+			content: parsedBlock.content,
+			sourcePath: file.path,
+			sourceBasename: file.basename,
+			sourceIndex,
+			sourceLine: bodyLineOffset + block.line,
+			tags: extractTags(parsedBlock.content),
+			createdAt: createMemoTimestamp(fileDayTimestamp, parsedBlock.timestampLabel),
+			createdLabel: parsedBlock.timestampLabel,
+			updatedAt: file.stat.mtime,
+			dayKey,
+			deletedAt: parsedBlock.deletedAt,
+			archivedAt: parsedBlock.archivedAt,
+			pinnedAt: parsedBlock.pinnedAt,
+		});
+	}
+
+	return memos;
 }
 
 const YEARLY_DAY_HEADING = /^## (\d{4})-(\d{2})-(\d{2})/;
 
 export function parseYearlyNoteToMemos(file: TFile, content: string, timestampFormat: string): MemoEntry[] {
-	const { body } = splitFrontmatter(content);
-	const normalizedBody = body.replace(/\r\n/g, "\n").trim();
+	const { body: normalizedBody, bodyLineOffset, ranges } = scanNoteBody(content);
 	if (!normalizedBody) {
 		return [];
 	}
 
-	const sections: Array<{ dayKey: string; dayTimestamp: number; text: string; startLine: number }> = [];
+	// 记录每个日期标题所在行(行号相对规范化 body,与 getMemoBlockRanges 的 line 同基准)
+	const daySections: Array<{ line: number; dayKey: string; dayTimestamp: number }> = [];
 	const lines = normalizedBody.split("\n");
-	let currentDayKey = "";
-	let currentDayTimestamp = 0;
-	let currentStartLine = 0;
-	let currentLines: string[] = [];
-
-	const flushSection = (endLine: number): void => {
-		if (currentDayKey && currentLines.length) {
-			sections.push({
-				dayKey: currentDayKey,
-				dayTimestamp: currentDayTimestamp,
-				text: currentLines.join("\n"),
-				startLine: currentStartLine,
-			});
-		}
-		currentStartLine = endLine + 1;
-		currentLines = [];
-	};
-
 	for (let i = 0; i < lines.length; i++) {
-		const line = lines[i] ?? "";
-		const headingMatch = line.match(YEARLY_DAY_HEADING);
+		const headingMatch = lines[i]?.match(YEARLY_DAY_HEADING);
 		if (headingMatch) {
-			flushSection(i);
 			const [, year, month, day] = headingMatch;
-			currentDayKey = `${year}-${month}-${day}`;
-			currentDayTimestamp = new Date(`${year}-${month}-${day}T00:00:00`).getTime();
-		} else {
-			currentLines.push(line);
+			daySections.push({
+				line: i,
+				dayKey: `${year}-${month}-${day}`,
+				dayTimestamp: new Date(`${year}-${month}-${day}T00:00:00`).getTime(),
+			});
 		}
 	}
-	flushSection(lines.length);
 
 	const bodyLineOffset = getBodyLineOffset(content);
-	let globalSourceIndex = 0;
+	const ranges = getMemoBlockRanges(content);
 	const allMemos: MemoEntry[] = [];
-
-	for (const section of sections) {
-		const leadingBlanks = countLeadingBlankLines(section.text);
-		const ranges = getMemoBlockRanges(section.text);
-		for (const block of ranges) {
-			const parsedBlock = parseMemoBlock(block.raw, timestampFormat);
-			if (!parsedBlock) {
-				continue;
-			}
-			const createdAt = createMemoTimestamp(section.dayTimestamp, parsedBlock.timestampLabel);
-			allMemos.push({
-				id: `${file.path}::${globalSourceIndex}`,
-				content: parsedBlock.content,
-				sourcePath: file.path,
-				sourceBasename: file.basename,
-				sourceIndex: globalSourceIndex,
-				sourceLine: bodyLineOffset + section.startLine + leadingBlanks + block.line,
-				tags: extractTags(parsedBlock.content),
-				createdAt,
-				createdLabel: parsedBlock.timestampLabel,
-				updatedAt: file.stat.mtime,
-				dayKey: section.dayKey,
-				deletedAt: parsedBlock.deletedAt,
-				archivedAt: parsedBlock.archivedAt,
-				pinnedAt: parsedBlock.pinnedAt,
-			});
-			globalSourceIndex++;
+	// 块按行号递增,单次扫描即可把块归入所在日期节;sourceIndex 为全文块序号(含无法解析的块)
+	let sectionIndex = -1;
+	for (let sourceIndex = 0; sourceIndex < ranges.length; sourceIndex++) {
+		const block = ranges[sourceIndex];
+		if (!block) {
+			continue;
 		}
+		while (sectionIndex + 1 < daySections.length && (daySections[sectionIndex + 1]?.line ?? Infinity) <= block.line) {
+			sectionIndex++;
+		}
+		if (sectionIndex < 0) {
+			// 第一个日期标题之前的内容不属于任何一天
+			continue;
+		}
+
+		const parsedBlock = parseMemoBlock(block.raw, timestampFormat);
+		if (!parsedBlock) {
+			continue;
+		}
+		const section = daySections[sectionIndex];
+		if (!section) {
+			continue;
+		}
+
+		allMemos.push({
+			id: `${file.path}::${sourceIndex}`,
+			content: parsedBlock.content,
+			sourcePath: file.path,
+			sourceBasename: file.basename,
+			sourceIndex,
+			sourceLine: bodyLineOffset + block.line,
+			tags: extractTags(parsedBlock.content),
+			createdAt: createMemoTimestamp(section.dayTimestamp, parsedBlock.timestampLabel),
+			createdLabel: parsedBlock.timestampLabel,
+			updatedAt: file.stat.mtime,
+			dayKey: section.dayKey,
+			deletedAt: parsedBlock.deletedAt,
+			archivedAt: parsedBlock.archivedAt,
+			pinnedAt: parsedBlock.pinnedAt,
+		});
 	}
 
 	return allMemos;
 }
 
-export function splitFrontmatter(content: string): { frontmatter: string; body: string } {
-	if (!content.startsWith("---")) {
-		return { frontmatter: "", body: content };
-	}
+/** frontmatter 起始:`---` 独占首行(允许行尾空白) */
+const FRONTMATTER_OPEN_PATTERN = /^---[ \t]*\r?\n/;
+/** frontmatter 结束:`---` 独占一行(允许行尾空白);`---xxx` 等不是分隔线 */
+const FRONTMATTER_CLOSE_PATTERN = /^---[ \t]*$/m;
 
-	const frontmatterEnd = content.indexOf("\n---", 3);
+/** 返回 frontmatter 结束分隔线之后的字符偏移;没有闭合的 frontmatter 时返回 -1 */
+function findFrontmatterEnd(content: string): number {
+	const openMatch = FRONTMATTER_OPEN_PATTERN.exec(content);
+	if (!openMatch) {
+		return -1;
+	}
+	const bodySearchStart = openMatch[0].length;
+	const closeMatch = FRONTMATTER_CLOSE_PATTERN.exec(content.slice(bodySearchStart));
+	if (!closeMatch) {
+		return -1;
+	}
+	return bodySearchStart + closeMatch.index + closeMatch[0].length;
+}
+
+export function splitFrontmatter(content: string): { frontmatter: string; body: string } {
+	const frontmatterEnd = findFrontmatterEnd(content);
 	if (frontmatterEnd === -1) {
 		return { frontmatter: "", body: content };
 	}
 
-	const bodyStart = frontmatterEnd + 4;
 	return {
-		frontmatter: content.slice(0, bodyStart).trimEnd(),
-		body: content.slice(bodyStart).trimStart(),
+		frontmatter: content.slice(0, frontmatterEnd).trimEnd(),
+		body: content.slice(frontmatterEnd).trimStart(),
 	};
 }
 
@@ -469,20 +461,13 @@ function formatDayKey(timestamp: number): string {
 	return `${year}-${month}-${day}`;
 }
 
+/** body 首个非空白字符所在行的行号(0 基),用于把块内相对行号换算为文件行号 */
 function getBodyLineOffset(content: string): number {
 	const normalizedContent = content.replace(/\r\n/g, "\n");
-	let bodyStart = 0;
-
-	if (normalizedContent.startsWith("---")) {
-		const frontmatterEnd = normalizedContent.indexOf("\n---", 3);
-		if (frontmatterEnd !== -1) {
-			bodyStart = frontmatterEnd + 4;
-		}
-	}
-
+	const frontmatterEnd = findFrontmatterEnd(normalizedContent);
+	const bodyStart = frontmatterEnd === -1 ? 0 : frontmatterEnd;
 	const bodyWithLeadingWhitespace = normalizedContent.slice(bodyStart);
-	const trimmedBody = bodyWithLeadingWhitespace.trimStart();
-	const removedPrefixLength = bodyWithLeadingWhitespace.length - trimmedBody.length;
+	const removedPrefixLength = bodyWithLeadingWhitespace.length - bodyWithLeadingWhitespace.trimStart().length;
 	return countNewlines(normalizedContent.slice(0, bodyStart + removedPrefixLength));
 }
 
@@ -550,29 +535,18 @@ function countNewlines(value: string): number {
 	return value.split("\n").length - 1;
 }
 
-function countLeadingBlankLines(text: string): number {
-	const lines = text.split("\n");
-	let count = 0;
-	for (const line of lines) {
-		if (line.trim() === "") {
-			count++;
-		} else {
-			break;
-		}
-	}
-	return count;
-}
-
-function extractSectionUnderHeading(body: string, heading: string): string {
+/**
+ * 在 body 中定位标题节,返回标题行之后的字符区间 [start, end);
+ * 节在下一个同级或更高级标题处结束。找不到标题返回 null。
+ */
+function findHeadingSectionRange(body: string, heading: string): { start: number; end: number } | null {
 	const headingLine = heading.startsWith("#") ? heading : `## ${heading}`;
 	const headingIndex = body.indexOf(headingLine);
 	if (headingIndex === -1) {
-		return "";
+		return null;
 	}
-	const afterHeading = headingIndex + headingLine.length;
+	const start = headingIndex + headingLine.length;
 	const headingLevel = headingLine.match(/^(#{1,6})\s/)?.[1]?.length ?? 2;
-	const nextHeadingPattern = new RegExp(`\\n#{1,${headingLevel}} `);
-	const nextHeadingMatch = body.slice(afterHeading).search(nextHeadingPattern);
-	const sectionEnd = nextHeadingMatch === -1 ? body.length : afterHeading + nextHeadingMatch;
-	return body.slice(afterHeading, sectionEnd).replace(/^\n+/, "").replace(/\n+$/, "");
+	const nextHeadingMatch = body.slice(start).search(new RegExp(`\\n#{1,${headingLevel}} `));
+	return { start, end: nextHeadingMatch === -1 ? body.length : start + nextHeadingMatch };
 }
