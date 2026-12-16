@@ -16,6 +16,9 @@ export const DEFAULT_SETTINGS: MemosPluginSettings = {
 	memoReadHeading: "",
 	shareTitle: "",
 	imageEmbedStyle: "wikilink",
+	imagePasteTarget: "vault",
+	imageHostApiUrl: "",
+	picgoServerUrl: "http://127.0.0.1:36677/upload",
 	wechat: { ...DEFAULT_WECHAT_SETTINGS },
 };
 
@@ -75,7 +78,57 @@ export class MemosSettingTab extends PluginSettingTab {
 						await this.plugin.saveSettings();
 					}),
 			);
-			
+
+		new Setting(containerEl)
+			.setName(t("settings.imagePasteTarget"))
+			.setDesc(t("settings.imagePasteTargetDesc"))
+			.addDropdown((dropdown) =>
+				dropdown
+					.addOption("vault", t("settings.imagePasteTargetVault"))
+					.addOption("picgoLocal", t("settings.imagePasteTargetPicgoLocal"))
+					.addOption("imageHostApi", t("settings.imagePasteTargetImageHostApi"))
+					.setValue(this.plugin.settings.imagePasteTarget)
+					.onChange(async (value) => {
+						this.plugin.settings.imagePasteTarget = value as "vault" | "imageHostApi" | "picgoLocal";
+						syncImageHostApiVisibility();
+						await this.plugin.saveSettings();
+					}),
+			);
+
+		const picgoServerSetting = new Setting(containerEl)
+			.setName(t("settings.picgoServerUrl"))
+			.setDesc(t("settings.picgoServerUrlDesc"))
+			.addText((text) =>
+				text
+					.setPlaceholder("http://127.0.0.1:36677/upload")
+					.setValue(this.plugin.settings.picgoServerUrl)
+					.onChange(async (value) => {
+						this.plugin.settings.picgoServerUrl = value.trim();
+						await this.plugin.saveSettings();
+					}),
+			);
+
+		const imageHostApiSetting = new Setting(containerEl)
+			.setName(t("settings.imageHostApiUrl"))
+			.setDesc(t("settings.imageHostApiUrlDesc"))
+			.addText((text) =>
+				text
+					.setPlaceholder("https://example.com/upload?key=xxx")
+					.setValue(this.plugin.settings.imageHostApiUrl)
+					.onChange(async (value) => {
+						this.plugin.settings.imageHostApiUrl = value.trim();
+						await this.plugin.saveSettings();
+					}),
+			);
+		// 仅在选中对应上传方式时显示各自的地址设置
+		// .setting-item 的 display:flex 会覆盖 hidden 属性,需用 toggle() 设置 inline display
+		const syncImageHostApiVisibility = () => {
+			const target = this.plugin.settings.imagePasteTarget;
+			picgoServerSetting.settingEl.toggle(target === "picgoLocal");
+			imageHostApiSetting.settingEl.toggle(target === "imageHostApi");
+		};
+		syncImageHostApiVisibility();
+	
 		new Setting(containerEl)
 			.setName(t("settings.timestampFormat"))
 			.setDesc(t("settings.timestampFormatDesc"))

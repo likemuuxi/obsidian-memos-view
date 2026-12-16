@@ -101,8 +101,6 @@ export function parseYearlyNoteToMemos(file: TFile, content: string, timestampFo
 		}
 	}
 
-	const bodyLineOffset = getBodyLineOffset(content);
-	const ranges = getMemoBlockRanges(content);
 	const allMemos: MemoEntry[] = [];
 	// 块按行号递增,单次扫描即可把块归入所在日期节;sourceIndex 为全文块序号(含无法解析的块)
 	let sectionIndex = -1;
@@ -469,6 +467,19 @@ function getBodyLineOffset(content: string): number {
 	const bodyWithLeadingWhitespace = normalizedContent.slice(bodyStart);
 	const removedPrefixLength = bodyWithLeadingWhitespace.length - bodyWithLeadingWhitespace.trimStart().length;
 	return countNewlines(normalizedContent.slice(0, bodyStart + removedPrefixLength));
+}
+
+/** 规范化 body(去 frontmatter、统一换行、去首尾空白)及对应的行偏移与 memo 块区间 */
+function scanNoteBody(content: string): {
+	body: string;
+	bodyLineOffset: number;
+	ranges: MemoBlockRange[];
+} {
+	return {
+		body: splitFrontmatter(content).body.replace(/\r\n/g, "\n").trim(),
+		bodyLineOffset: getBodyLineOffset(content),
+		ranges: getMemoBlockRanges(content),
+	};
 }
 
 function createTimestampPattern(timestampFormat: string): RegExp {

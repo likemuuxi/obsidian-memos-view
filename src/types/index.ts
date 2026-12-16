@@ -13,6 +13,11 @@ export interface MemosPluginSettings {
 	memoReadHeading: string;
 	shareTitle: string;
 	imageEmbedStyle: "wikilink" | "markdown";
+	imagePasteTarget: "vault" | "imageHostApi" | "picgoLocal";
+	/** 内置图床(PicGo Server 协议)上传接口地址 */
+	imageHostApiUrl: string;
+	/** 本地 PicGo/PicList 服务器地址(空 POST,由 PicGo 读取剪贴板上传) */
+	picgoServerUrl: string;
 	wechat: WechatSettings;
 }
 

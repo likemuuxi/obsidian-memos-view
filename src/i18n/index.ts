@@ -127,6 +127,9 @@ interface TranslationStrings {
 		noWorkspaceLeaf: string;
 		imageSaved: string;
 		imageSaveFailed: string;
+		imageHostUploaded: string;
+		imageHostFailed: string;
+		imageHostApiUrlMissing: string;
 		voiceSaved: string;
 		voiceSaveFailed: string;
 		voiceUnsupported: string;
@@ -168,6 +171,15 @@ interface TranslationStrings {
 		imageEmbedStyleDesc: string;
 		imageEmbedStyleWikilink: string;
 		imageEmbedStyleMarkdown: string;
+		imagePasteTarget: string;
+		imagePasteTargetDesc: string;
+		imagePasteTargetVault: string;
+		imagePasteTargetImageHostApi: string;
+		imagePasteTargetPicgoLocal: string;
+		imageHostApiUrl: string;
+		imageHostApiUrlDesc: string;
+		picgoServerUrl: string;
+		picgoServerUrlDesc: string;
 		dailyNotesPath: string;
 		dailyNotesPathValue: string;
 		dailyNotesPathEmpty: string;
@@ -334,6 +346,9 @@ const en: TranslationStrings = {
 		noWorkspaceLeaf: "No workspace leaf available.",
 		imageSaved: "Image saved and embedded.",
 		imageSaveFailed: "Failed to save pasted image.",
+		imageHostUploaded: "Image uploaded to image host.",
+		imageHostFailed: "Image host upload failed, saved to vault instead.",
+		imageHostApiUrlMissing: "Image host API URL not configured, saved to vault instead.",
 		voiceSaved: "Voice recording saved and embedded.",
 		voiceSaveFailed: "Failed to save voice recording.",
 		voiceUnsupported: "Voice recording is not supported in this environment.",
@@ -375,6 +390,15 @@ const en: TranslationStrings = {
 		imageEmbedStyleDesc: "Choose the format used when inserting images: Wikilink (![[image.png]]) or Markdown (![alt](image.png)).",
 		imageEmbedStyleWikilink: "Wikilink  ![[...]]",
 		imageEmbedStyleMarkdown: "Markdown  ![...](...)",
+		imagePasteTarget: "Pasted image handling",
+		imagePasteTargetDesc: "Choose how pasted images are handled: save to the vault, upload via a local PicGo/PicList server, or upload via a custom PicGo-compatible API endpoint.",
+		imagePasteTargetVault: "Save to vault",
+		imagePasteTargetImageHostApi: "Upload via custom API (PicGo protocol)",
+		imagePasteTargetPicgoLocal: "Upload via local PicGo server",
+		imageHostApiUrl: "Image host API URL",
+		imageHostApiUrlDesc: "Upload endpoint that speaks the PicGo server protocol, e.g. https://example.com/upload?key=xxx.",
+		picgoServerUrl: "PicGo server URL",
+		picgoServerUrlDesc: "Local PicGo/PicList server address. PicGo reads the image from the clipboard itself. Default: http://127.0.0.1:36677/upload",
 		dailyNotesPath: "Daily notes path",
 		dailyNotesPathValue: "Memos are read from and written to: {}\nTo change it, configure the core \"Daily notes\" plugin in Settings → Daily notes.",
 		dailyNotesPathEmpty: "Not configured. Enable and set the \"New file location\" in Settings → Daily notes (core plugin).",
@@ -541,6 +565,9 @@ const zhCN: TranslationStrings = {
 		noWorkspaceLeaf: "没有可用的工作区面板。",
 		imageSaved: "图片已保存并嵌入。",
 		imageSaveFailed: "保存粘贴的图片失败。",
+		imageHostUploaded: "图片已上传到图床。",
+		imageHostFailed: "图床上传失败，已改为保存到本地。",
+		imageHostApiUrlMissing: "未配置图床接口地址，已改为保存到本地。",
 		voiceSaved: "语音已保存并嵌入。",
 		voiceSaveFailed: "保存语音录音失败。",
 		voiceUnsupported: "当前环境不支持录音。",
@@ -582,6 +609,15 @@ const zhCN: TranslationStrings = {
 		imageEmbedStyleDesc: "选择插入图片时使用的格式：Wikilink（![[image.png]]）或 Markdown（![alt](image.png)）。",
 		imageEmbedStyleWikilink: "Wikilink  ![[...]]",
 		imageEmbedStyleMarkdown: "Markdown  ![...](...)",
+		imagePasteTarget: "粘贴图片处理方式",
+		imagePasteTargetDesc: "选择粘贴图片的处理方式：保存到本地仓库、通过本地 PicGo/PicList 服务器上传，或通过自定义图床接口（PicGo 协议）上传。",
+		imagePasteTargetVault: "保存到本地仓库",
+		imagePasteTargetImageHostApi: "自定义图床接口上传（PicGo 协议）",
+		imagePasteTargetPicgoLocal: "本地 PicGo 服务器上传",
+		imageHostApiUrl: "图床接口地址",
+		imageHostApiUrlDesc: "PicGo Server 协议的上传接口，如 https://example.com/upload?key=xxx。",
+		picgoServerUrl: "PicGo 服务器地址",
+		picgoServerUrlDesc: "本地 PicGo/PicList 服务器地址，由 PicGo 自行读取剪贴板中的图片上传。默认：http://127.0.0.1:36677/upload",
 		dailyNotesPath: "日记读写路径",
 		dailyNotesPathValue: "备忘录读取与写入位置：{}\n如需修改，请在「设置 → 每日笔记」核心插件中配置。",
 		dailyNotesPathEmpty: "未配置。请启用并在「设置 → 每日笔记」核心插件中设置「新建文件位置」。",

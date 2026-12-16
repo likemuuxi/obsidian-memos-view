@@ -170,12 +170,14 @@ export default class MemosViewPlugin extends Plugin {
 	}
 
 	async activateMemosView(boundFilePath?: string, leaf?: WorkspaceLeaf): Promise<void> {
-		// 未指定 leaf 时优先复用已存在的视图,避免出现重复的 memos-view
-		let targetLeaf: WorkspaceLeaf | null = leaf ?? null;
-		if (!targetLeaf) {
-			const existing = this.app.workspace.getLeavesOfType(VIEW_TYPE_MEMOS);
-			targetLeaf = existing[0] ?? this.app.workspace.getLeaf(false);
+		// 全局仅允许一个 memos 视图:已存在时直接切换到对应页面,不再新建
+		const existingLeaf = this.app.workspace.getLeavesOfType(VIEW_TYPE_MEMOS)[0];
+		if (existingLeaf) {
+			void this.app.workspace.revealLeaf(existingLeaf);
+			return;
 		}
+
+		const targetLeaf: WorkspaceLeaf | null = leaf ?? this.app.workspace.getLeaf(false);
 		if (!targetLeaf) {
 			new Notice(t("notices.noWorkspaceLeaf"));
 			return;

@@ -1,4 +1,4 @@
-import { ItemView, MarkdownRenderer, Menu, Notice, Platform, WorkspaceLeaf, setIcon, type ViewStateResult } from "obsidian";
+import { ItemView, MarkdownRenderer, Menu, Notice, Platform, WorkspaceLeaf, requestUrl, setIcon, type ViewStateResult } from "obsidian";
 import { Scope } from "obsidian";
 import type MemosViewPlugin from "../../main";
 import { TFile } from "obsidian";
@@ -1564,8 +1564,23 @@ export class MemosView extends ItemView {
 		const selectionEnd = textareaEl.selectionEnd ?? textareaEl.value.length;
 		const currentValue = textareaEl.value;
 		try {
-			const attachmentFile = await this.savePastedImage(imageFile, sourcePath);
-			const markdownLink = this.createAttachmentEmbedMarkdown(attachmentFile, sourcePath);
+			// 图床模式:先上传到图床;上传失败或配置缺失时回退到本地仓库
+			let markdownLink: string | null = null;
+			let uploadedToImageHost = false;
+			const pasteTarget = this.plugin.settings.imagePasteTarget;
+			if (pasteTarget === "imageHostApi") {
+				markdownLink = await this.uploadPastedImageToImageHostApi(imageFile);
+				uploadedToImageHost = markdownLink !== null;
+			} else if (pasteTarget === "picgoLocal") {
+				markdownLink = await this.uploadPastedImageToLocalPicgo(imageFile);
+				uploadedToImageHost = markdownLink !== null;
+			}
+
+			if (!markdownLink) {
+				const attachmentFile = await this.savePastedImage(imageFile, sourcePath);
+				markdownLink = this.createAttachmentEmbedMarkdown(attachmentFile, sourcePath);
+			}
+
 			const nextValue = `${currentValue.slice(0, selectionStart)}${markdownLink}${currentValue.slice(selectionEnd)}`;
 			textareaEl.value = nextValue;
 			onChange?.(nextValue);
@@ -1573,10 +1588,68 @@ export class MemosView extends ItemView {
 			const nextCursor = selectionStart + markdownLink.length;
 			textareaEl.setSelectionRange(nextCursor, nextCursor);
 			textareaEl.dispatchEvent(new Event("input", { bubbles: true }));
-			new Notice(t("notices.imageSaved"));
+			new Notice(uploadedToImageHost ? t("notices.imageHostUploaded") : t("notices.imageSaved"));
 		} catch (error) {
-			console.error("Failed to save pasted image", error);
+			console.error("Failed to handle pasted image", error);
 			new Notice(t("notices.imageSaveFailed"));
+		}
+	}
+
+	/** 通过本地 PicGo/PicList 服务器上传:发送空 POST,由 PicGo 自行读取剪贴板中的图片;成功时返回 Markdown 图片链接,失败时提示并返回 null */
+	private async uploadPastedImageToLocalPicgo(imageFile: File): Promise<string | null> {
+		const serverUrl = this.plugin.settings.picgoServerUrl?.trim();
+		if (!serverUrl) {
+			new Notice(t("notices.imageHostApiUrlMissing"));
+			return null;
+		}
+
+		try {
+			// requestUrl 不受 CORS 限制,适合访问本地 PicGo 服务器
+			const response = await requestUrl({ url: serverUrl, method: "POST" });
+			const data = response.json;
+			const url = typeof data?.result === "string" ? data.result : data?.result?.[0];
+			if (data?.success === false || !url) {
+				console.warn("Local PicGo upload failed", data);
+				new Notice(t("notices.imageHostFailed"));
+				return null;
+			}
+			return `![${imageFile.name}](${url})`;
+		} catch (error) {
+			console.error("Failed to upload image via local PicGo server", error);
+			new Notice(t("notices.imageHostFailed"));
+			return null;
+		}
+	}
+
+	/** 通过内置图床(PicGo Server 协议:FormData 的 list 字段)上传图片,成功时返回 Markdown 图片链接,失败时提示并返回 null */
+	private async uploadPastedImageToImageHostApi(imageFile: File): Promise<string | null> {
+		const apiUrl = this.plugin.settings.imageHostApiUrl?.trim();
+		if (!apiUrl) {
+			new Notice(t("notices.imageHostApiUrlMissing"));
+			return null;
+		}
+
+		const form = new FormData();
+		form.append("list", imageFile);
+		try {
+			const response = await fetch(apiUrl, { method: "POST", body: form });
+			if (!response.ok) {
+				console.warn("Image host API upload failed", response.status, response.statusText);
+				new Notice(t("notices.imageHostFailed"));
+				return null;
+			}
+			const data = await response.json();
+			const url = typeof data?.result === "string" ? data.result : data?.result?.[0];
+			if (data?.success === false || !url) {
+				console.warn("Image host API upload failed", data);
+				new Notice(t("notices.imageHostFailed"));
+				return null;
+			}
+			return `![${imageFile.name}](${url})`;
+		} catch (error) {
+			console.error("Failed to upload image via image host API", error);
+			new Notice(t("notices.imageHostFailed"));
+			return null;
 		}
 	}
 
