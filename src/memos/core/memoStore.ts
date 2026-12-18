@@ -31,21 +31,25 @@ export async function loadMemosFromDailyNotes(
 }
 
 function isMemoStoreFile(file: TFile, dailyNotesFolder: string, readMode: "all" | "daily" | "yearly"): boolean {
+	return isMemoSourcePath(file.path, dailyNotesFolder, readMode);
+}
+
+/** 按路径判断是否为备忘录数据源文件,供 vault 事件过滤复用 */
+export function isMemoSourcePath(
+	path: string,
+	dailyNotesFolder: string,
+	readMode: "all" | "daily" | "yearly",
+): boolean {
 	const normalizedFolder = normalizeFolder(dailyNotesFolder);
-	if (!normalizedFolder) {
-		return true;
-	}
-	const inFolder = file.path.startsWith(`${normalizedFolder}/`) || file.parent?.path === normalizedFolder;
-	if (!inFolder) {
+	if (normalizedFolder && !path.startsWith(`${normalizedFolder}/`)) {
 		return false;
 	}
 	if (readMode === "all") {
 		return true;
 	}
-	if (readMode === "yearly") {
-		return isYearlyFile(file);
-	}
-	return !isYearlyFile(file);
+	const basename = path.slice(path.lastIndexOf("/") + 1).replace(/\.md$/, "");
+	const yearly = /^\d{4}$/.test(basename);
+	return readMode === "yearly" ? yearly : !yearly;
 }
 
 function isYearlyFile(file: TFile): boolean {

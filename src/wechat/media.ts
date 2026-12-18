@@ -7,7 +7,6 @@ import { normalizePath, TFile as TFileClass } from "obsidian";
 import { aesEcbDecrypt, parseAesKey } from "./crypto";
 import { httpGetBuffer } from "./http";
 import { CDN_BASE_URL } from "./ilink";
-import { silkToWav } from "./silk";
 import { MessageItemType } from "./types";
 import type { MessageItem } from "./types";
 import { buildAttachmentEmbedLink } from "../utils/embed";
@@ -178,6 +177,8 @@ export async function handleMediaItem(
 			if (voice.encode_type === VOICE_ENCODE_MP3) {
 				name = `WeChat-${stamp}.mp3`;
 			} else if (voice.encode_type !== VOICE_ENCODE_AMR) {
+				// 延迟加载:silk 模块内联约 313KB 的 wasm base64,仅在收到语音消息时初始化
+				const { silkToWav } = await import("./silk");
 				const wav = await silkToWav(buf);
 				if (wav) {
 					name = `WeChat-${stamp}.wav`;

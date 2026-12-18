@@ -13,6 +13,7 @@ import {
 } from "./memos/core/memoWriter";
 import { MemosView } from "./memos/ui/memosView";
 import { MemosSidebarView } from "./memos/ui/memosSidebar";
+import { isMemoSourcePath } from "./memos/core/memoStore";
 import { DEFAULT_SETTINGS, MemosSettingTab } from "./settings";
 import { VIEW_TYPE_MEMOS, VIEW_TYPE_MEMOS_SIDEBAR } from "./types";
 import type { DailyNotesConfig, MemoEntry, MemosPluginSettings } from "./types";
@@ -30,11 +31,12 @@ export default class MemosViewPlugin extends Plugin {
 	wechat = new WechatIntegration(this);
 	settingTab: MemosSettingTab | null = null;
 	private pendingBoundFileTimer: number | null = null;
+	private pendingVaultRefreshTimer: number | null = null;
 	private suppressedVaultRefreshUntil = new Map<string, number>();
 
 	async onload(): Promise<void> {
-		await this.loadSettings();
-		await this.loadDailyNotesConfig();
+		// 两个配置读取互不依赖,并行执行减少一次磁盘往返
+		await Promise.all([this.loadSettings(), this.loadDailyNotesConfig()]);
 
 		this.registerView(
 			VIEW_TYPE_MEMOS,
@@ -124,13 +126,17 @@ export default class MemosViewPlugin extends Plugin {
 		this.registerEvent(this.app.vault.on("create", (file) => this.handleVaultChange(file)));
 		this.registerEvent(this.app.vault.on("modify", (file) => this.handleVaultChange(file)));
 		this.registerEvent(this.app.vault.on("delete", (file) => this.handleVaultChange(file)));
-		this.registerEvent(this.app.vault.on("rename", (file) => this.handleVaultChange(file)));
+		this.registerEvent(this.app.vault.on("rename", (file, oldPath) => this.handleVaultChange(file, oldPath)));
 	}
 
 	onunload(): void {
 		if (this.pendingBoundFileTimer !== null) {
 			window.clearTimeout(this.pendingBoundFileTimer);
 			this.pendingBoundFileTimer = null;
+		}
+		if (this.pendingVaultRefreshTimer !== null) {
+			window.clearTimeout(this.pendingVaultRefreshTimer);
+			this.pendingVaultRefreshTimer = null;
 		}
 
 		void this.wechat?.stop();
@@ -600,7 +606,7 @@ export default class MemosViewPlugin extends Plugin {
 		}, 40);
 	}
 
-	private handleVaultChange(file: unknown): void {
+	private handleVaultChange(file: unknown, oldPath?: string): void {
 		if (!(file instanceof TFile) || file.extension !== "md") {
 			return;
 		}
@@ -615,7 +621,28 @@ export default class MemosViewPlugin extends Plugin {
 			this.suppressedVaultRefreshUntil.delete(file.path);
 		}
 
-		void this.refreshAllMemosViews();
+		// 仅响应备忘录数据源文件,避免其他笔记的保存触发全量刷新
+		const dailyNotesFolder = this.getDailyNotesFolder();
+		const readMode = this.settings.memoReadMode;
+		if (
+			!isMemoSourcePath(file.path, dailyNotesFolder, readMode) &&
+			!(oldPath && isMemoSourcePath(oldPath, dailyNotesFolder, readMode))
+		) {
+			return;
+		}
+
+		this.scheduleVaultRefresh();
+	}
+
+	/** 防抖合并连续的 vault 变更,只触发一次全量刷新 */
+	private scheduleVaultRefresh(): void {
+		if (this.pendingVaultRefreshTimer !== null) {
+			window.clearTimeout(this.pendingVaultRefreshTimer);
+		}
+		this.pendingVaultRefreshTimer = window.setTimeout(() => {
+			this.pendingVaultRefreshTimer = null;
+			void this.refreshAllMemosViews();
+		}, 200);
 	}
 
 	private async handleFileOpen(file: TFile | null): Promise<void> {

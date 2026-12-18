@@ -3,7 +3,7 @@ import { Scope } from "obsidian";
 import type MemosViewPlugin from "../../main";
 import { TFile } from "obsidian";
 import { VIEW_TYPE_MEMOS } from "../../types";
-import type { MemosViewFilter, MemosSortOrder, MemosStatusFilter } from "../core/viewModel";
+import type { MemosViewFilter, MemosSortOrder, MemosStatusFilter, MemosViewModel } from "../core/viewModel";
 import { t, isZhLocale } from "../../i18n";
 import type { MemoEntry, MemosViewState } from "../../types";
 import { loadMemosFromDailyNotes } from "../core/memoStore";
@@ -63,6 +63,18 @@ export class MemosView extends ItemView {
 	protected forceCompactLayout = false;
 	/** 异步渲染/滚动恢复的定时器与 rAF id,在 onClose 中统一清理 */
 	private pendingFrameIds = new Set<number>();
+	/** buildViewModel 结果缓存:memos 引用或任一筛选条件变化时失效 */
+	private viewModelCache: {
+		memos: MemoEntry[];
+		searchTerm: string;
+		activeTag: string | null;
+		activeDayKey: string | null;
+		sortOrder: MemosSortOrder;
+		statusFilter: MemosStatusFilter;
+		viewFilter: MemosViewFilter;
+		viewModel: MemosViewModel;
+	} | null = null;
+	private stickyHeadFramePending = false;
 	private isClosed = false;
 	private wikilinkControllers: WikilinkSuggestController[] = [];
 	private voiceRecorder = new VoiceRecorder();
@@ -304,15 +316,7 @@ export class MemosView extends ItemView {
 			);
 		}
 
-		const viewModel = buildViewModel(
-			this.memos,
-			this.searchTerm,
-			this.activeTag,
-			this.activeDayKey,
-			this.sortOrder,
-			this.statusFilter,
-			this.viewFilter,
-		);
+		const viewModel = this.buildCachedViewModel();
 
 		if (!isCompact) {
 			this.populateSidebar(
@@ -980,15 +984,7 @@ export class MemosView extends ItemView {
 		// 保存滚动位置(重建 .memos-stream DOM 会丢失 scrollTop)
 		const savedScrollTop = this.memoStreamContainerEl.scrollTop;
 
-		const viewModel = buildViewModel(
-			this.memos,
-			this.searchTerm,
-			this.activeTag,
-			this.activeDayKey,
-			this.sortOrder,
-			this.statusFilter,
-			this.viewFilter,
-		);
+		const viewModel = this.buildCachedViewModel();
 		this.renderMemoStream(this.memoStreamContainerEl, viewModel.filteredMemos);
 		this.updateStickyDayHead();
 
@@ -1038,11 +1034,22 @@ export class MemosView extends ItemView {
 		// 主视图:保持当前滚动位置,不自动跳转
 	}
 
-	private refreshSidebarHeatmap(): void {
-		const sectionEl = this.sidebarEl?.querySelector(".memos-heatmap-section");
-		if (!(sectionEl instanceof HTMLElement)) {
-			return;
+	/** 带缓存的 buildViewModel:同一 memos 与筛选条件下复用结果,避免一次刷新中重复计算 */
+	private buildCachedViewModel(): MemosViewModel {
+		const cache = this.viewModelCache;
+		if (
+			cache &&
+			cache.memos === this.memos &&
+			cache.searchTerm === this.searchTerm &&
+			cache.activeTag === this.activeTag &&
+			cache.activeDayKey === this.activeDayKey &&
+			cache.sortOrder === this.sortOrder &&
+			cache.statusFilter === this.statusFilter &&
+			cache.viewFilter === this.viewFilter
+		) {
+			return cache.viewModel;
 		}
+
 		const viewModel = buildViewModel(
 			this.memos,
 			this.searchTerm,
@@ -1052,6 +1059,25 @@ export class MemosView extends ItemView {
 			this.statusFilter,
 			this.viewFilter,
 		);
+		this.viewModelCache = {
+			memos: this.memos,
+			searchTerm: this.searchTerm,
+			activeTag: this.activeTag,
+			activeDayKey: this.activeDayKey,
+			sortOrder: this.sortOrder,
+			statusFilter: this.statusFilter,
+			viewFilter: this.viewFilter,
+			viewModel,
+		};
+		return viewModel;
+	}
+
+	private refreshSidebarHeatmap(): void {
+		const sectionEl = this.sidebarEl?.querySelector(".memos-heatmap-section");
+		if (!(sectionEl instanceof HTMLElement)) {
+			return;
+		}
+		const viewModel = this.buildCachedViewModel();
 		const previewEl = document.body.querySelector(".memos-heatmap-preview");
 		if (previewEl instanceof HTMLElement) {
 			previewEl.remove();
@@ -1997,12 +2023,24 @@ export class MemosView extends ItemView {
 		bodyEl.addEventListener("scroll", () => {
 			this.hasScrolledMemoStream = true;
 			this.updateBackToTopButtonState(backToTopButtonEl, this.isScrollButtonVisible(bodyEl));
-			this.updateStickyDayHead();
+			this.scheduleStickyDayHeadUpdate();
 		});
 	}
 
 	private updateBackToTopButtonState(buttonEl: HTMLElement, visible: boolean): void {
 		buttonEl.toggleClass("is-visible", visible);
+	}
+
+	/** 滚动事件高频触发,用 rAF 节流吸顶日期头的测量更新 */
+	private scheduleStickyDayHeadUpdate(): void {
+		if (this.stickyHeadFramePending) {
+			return;
+		}
+		this.stickyHeadFramePending = true;
+		this.scheduleFrame(() => {
+			this.stickyHeadFramePending = false;
+			this.updateStickyDayHead();
+		});
 	}
 
 	private updateStickyDayHead(): void {
@@ -2107,15 +2145,7 @@ export class MemosView extends ItemView {
 	}
 
 	private getFilteredMemos(): MemoEntry[] {
-		return buildViewModel(
-			this.memos,
-			this.searchTerm,
-			this.activeTag,
-			this.activeDayKey,
-			this.sortOrder,
-			this.statusFilter,
-			this.viewFilter,
-		).filteredMemos;
+		return this.buildCachedViewModel().filteredMemos;
 	}
 
 	async startRandomWalk(): Promise<void> {

@@ -146,6 +146,7 @@ export class WikilinkSuggestController {
 	private activeContext: WikilinkContext | null = null;
 	private lockedAnchorTargetPath: string | null = null;
 	private syncRequestId = 0;
+	private syncDebounceTimer: number | null = null;
 	private isComposing = false;
 	private isDestroyed = false;
 	private readonly listeners: Array<() => void> = [];
@@ -164,6 +165,10 @@ export class WikilinkSuggestController {
 	/** 销毁控制器,清理引用(事件监听器因绑在 textareaEl 上,随 DOM 移除自动回收) */
 	destroy(): void {
 		this.isDestroyed = true;
+		if (this.syncDebounceTimer !== null) {
+			window.clearTimeout(this.syncDebounceTimer);
+			this.syncDebounceTimer = null;
+		}
 		this.hidePanel();
 		this.listeners.length = 0;
 	}
@@ -305,6 +310,17 @@ export class WikilinkSuggestController {
 		}
 	}
 
+	/** 防抖合并连续输入,避免每次按键都全库扫描建议 */
+	private scheduleSyncPanel(): void {
+		if (this.syncDebounceTimer !== null) {
+			window.clearTimeout(this.syncDebounceTimer);
+		}
+		this.syncDebounceTimer = window.setTimeout(() => {
+			this.syncDebounceTimer = null;
+			void this.syncPanel();
+		}, 150);
+	}
+
 	private async syncPanel(): Promise<void> {
 		const requestId = ++this.syncRequestId;
 		const cursor = this.textareaEl.selectionStart ?? this.textareaEl.value.length;
@@ -364,22 +380,22 @@ export class WikilinkSuggestController {
 		this.addListener("compositionend", () => {
 			this.isComposing = false;
 			normalizeWikilinkInput(this.textareaEl, this.onChange);
-			void this.syncPanel();
+			this.scheduleSyncPanel();
 		});
 		this.addListener("input", () => {
 			if (!this.isComposing) {
 				normalizeWikilinkInput(this.textareaEl, this.onChange);
 			}
-			void this.syncPanel();
+			this.scheduleSyncPanel();
 		});
 		this.addListener("click", () => {
-			void this.syncPanel();
+			this.scheduleSyncPanel();
 		});
 		this.addListener("keyup", (event) => {
 			if (event.key === "ArrowUp" || event.key === "ArrowDown" || event.key === "Enter" || event.key === "Tab") {
 				return;
 			}
-			void this.syncPanel();
+			this.scheduleSyncPanel();
 		});
 		this.addListener("blur", () => {
 			window.setTimeout(() => {
