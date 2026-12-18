@@ -1,5 +1,6 @@
 import { Modal, type App } from "obsidian";
 import { t } from "../../../i18n";
+import { bindListEditing } from "../../../utils/text";
 
 /**
  * 全屏编辑模态:移动端在小输入框中编辑长文本体验差,
@@ -24,6 +25,7 @@ export class MemosFullscreenEditorModal extends Modal {
 			placeholder: t("view.composerPlaceholder"),
 		});
 		textareaEl.value = this.initialValue;
+		bindListEditing(textareaEl);
 
 		const footerEl = this.contentEl.createDiv({ cls: "memos-fs-editor-footer" });
 		const cancelButton = footerEl.createEl("button", {

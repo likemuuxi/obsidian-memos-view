@@ -1,4 +1,4 @@
-import { ItemView, MarkdownRenderer, Menu, Notice, Platform, WorkspaceLeaf, requestUrl, setIcon, type ViewStateResult } from "obsidian";
+import { htmlToMarkdown, ItemView, MarkdownRenderer, Menu, Notice, Platform, WorkspaceLeaf, requestUrl, setIcon, type ViewStateResult } from "obsidian";
 import { Scope } from "obsidian";
 import type MemosViewPlugin from "../../main";
 import { TFile } from "obsidian";
@@ -13,7 +13,7 @@ import { createBlockId, type WikilinkSuggestion } from "../wikilink";
 import { openMemoShareModal } from "../share";
 import { buildAttachmentEmbedLink } from "../../utils/embed";
 import { WikilinkSuggestController } from "../../editor/wikilinkSuggest";
-import { insertTextAtCaret } from "../../utils/text";
+import { bindListEditing, insertTextAtCaret } from "../../utils/text";
 import { MemosRandomWalkModal } from "./modals/randomWalkModal";
 import { AttachmentPickerModal } from "./modals/attachmentPickerModal";
 import { PermanentDeleteModal, collectDeletableAttachments } from "./modals/permanentDeleteModal";
@@ -51,10 +51,8 @@ export class MemosView extends ItemView {
 	private viewFilter: MemosViewFilter = "none";
 	private visibleMemoCount = MEMOS_PAGE_SIZE;
 	private composerValue = "";
-	private isComposerExpanded = false;
 	private isComposerPreview = false;
 	private hasScrolledMemoStream = false;
-	private editingMemo: MemoEntry | null = null;
 	private inlineEditingMemoId: string | null = null;
 	private inlineEditorValue = "";
 	private isInlineEditorPreview = false;
@@ -157,6 +155,14 @@ export class MemosView extends ItemView {
 			event.preventDefault();
 			event.stopPropagation();
 		}, { capture: true });
+		this.registerDomEvent(window, "resize", () => {
+			// 窗口尺寸变化后输入框宽度改变,重新计算自适应高度
+			this.contentEl.querySelectorAll("textarea").forEach((textareaEl) => {
+				if (textareaEl instanceof HTMLTextAreaElement) {
+					this.autosizeTextarea(textareaEl);
+				}
+			});
+		});
 		await this.render();
 	}
 
@@ -223,12 +229,21 @@ export class MemosView extends ItemView {
 		const shellEl = contentEl.createDiv({ cls: "memos-shell" });
 		const isCompact = this.forceCompactLayout || this.isSidebarLeaf();
 		shellEl.toggleClass("is-compact", isCompact);
+		// 记录按下目标:拖选文本时按下与松开的元素不同,click 会落在公共祖先上,
+		// 此时不应当作"点击外部"而关闭行内编辑器
+		let lastPointerDownTarget: EventTarget | null = null;
+		shellEl.addEventListener("mousedown", (event) => {
+			lastPointerDownTarget = event.target;
+		});
 		shellEl.addEventListener("click", (event) => {
 			if (!this.inlineEditingMemoId) {
 				return;
 			}
 			const target = event.target as HTMLElement | null;
 			if (target?.closest(".memos-inline-editor") || target?.closest(".memos-card")) {
+				return;
+			}
+			if (event.target !== lastPointerDownTarget) {
 				return;
 			}
 			this.cancelInlineEditing();
@@ -707,9 +722,7 @@ export class MemosView extends ItemView {
 	}
 
 	private renderComposer(parentEl: HTMLElement): HTMLElement {
-		const composerEl = parentEl.createDiv({
-			cls: `memos-composer ${this.editingMemo ? "is-editing" : ""}`,
-		});
+		const composerEl = parentEl.createDiv({ cls: "memos-composer" });
 		// 移动端:空闲(无草稿/非编辑)时显示收缩条,点击展开真实输入框
 		const collapsedBarEl = composerEl.createDiv({ cls: "memos-composer-collapsed-bar" });
 		const collapsedIconEl = collapsedBarEl.createSpan({ cls: "memos-composer-collapsed-icon" });
@@ -742,7 +755,7 @@ export class MemosView extends ItemView {
 		});
 		textareaEl.value = this.composerValue;
 		this.autosizeTextarea(textareaEl);
-		if (Platform.isPhone && !this.editingMemo && !this.composerValue) {
+		if (Platform.isPhone && !this.composerValue) {
 			composerEl.addClass("is-collapsed");
 		}
 		collapsedBarEl.addEventListener("click", () => {
@@ -758,7 +771,7 @@ export class MemosView extends ItemView {
 			}
 			// 延迟检查:点击工具栏按钮会造成瞬时失焦,此时不应收缩
 			this.scheduleTimeout(() => {
-				if (this.editingMemo || this.composerValue.trim()) {
+				if (this.composerValue.trim()) {
 					return;
 				}
 				if (composerEl.contains(document.activeElement)) {
@@ -778,7 +791,7 @@ export class MemosView extends ItemView {
 			void this.handleTextareaPaste(
 				event,
 				textareaEl,
-				this.editingMemo?.sourcePath ?? this.plugin.getTodayDailyNotePath(),
+				this.plugin.getTodayDailyNotePath(),
 				(value) => {
 					this.composerValue = value;
 					if (this.isComposerPreview) {
@@ -809,7 +822,7 @@ export class MemosView extends ItemView {
 			if (this.isComposerPreview) {
 				void this.renderComposerPreview(previewEl);
 			}
-		}, this.editingMemo?.sourcePath ?? this.plugin.getTodayDailyNotePath());
+		}, this.plugin.getTodayDailyNotePath());
 		this.createToolDivider(toolsEl);
 		this.createToolButton(toolsEl, this.isComposerPreview ? "pencil" : "eye", t("view.togglePreview"), () => {
 			this.isComposerPreview = !this.isComposerPreview;
@@ -849,12 +862,19 @@ export class MemosView extends ItemView {
 		this.bindTextareaWikilinkSuggest(
 			textareaEl,
 			wikilinkSuggestEl,
-			this.editingMemo?.sourcePath ?? this.plugin.getTodayDailyNotePath(),
+			this.plugin.getTodayDailyNotePath(),
 			(value) => {
 				this.composerValue = value;
 			},
 		);
 		this.bindTextareaTagSuggest(textareaEl, tagSuggestEl, (value) => {
+			this.composerValue = value;
+		});
+		bindListEditing(textareaEl);
+		this.bindFormatShortcuts(textareaEl, (value) => {
+			this.composerValue = value;
+		});
+		this.bindImageDrop(textareaEl, this.plugin.getTodayDailyNotePath(), (value) => {
 			this.composerValue = value;
 		});
 
@@ -882,7 +902,7 @@ export class MemosView extends ItemView {
 			this.app,
 			this.composerValue,
 			previewEl,
-			this.editingMemo?.sourcePath ?? this.plugin.getTodayDailyNotePath(),
+			this.plugin.getTodayDailyNotePath(),
 			this,
 		);
 	}
@@ -1530,6 +1550,32 @@ export class MemosView extends ItemView {
 		}
 	}
 
+	/** 绑定格式化快捷键:Ctrl/Cmd+B 加粗、I 斜体、K 行内代码 */
+	private bindFormatShortcuts(
+		textareaEl: HTMLTextAreaElement,
+		onChange?: (value: string) => void,
+	): void {
+		textareaEl.addEventListener("keydown", (event) => {
+			if (event.defaultPrevented || event.isComposing) {
+				return;
+			}
+			if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) {
+				return;
+			}
+			const wraps: Record<string, [string, string]> = {
+				b: ["**", "**"],
+				i: ["*", "*"],
+				k: ["`", "`"],
+			};
+			const wrap = wraps[event.key.toLowerCase()];
+			if (!wrap) {
+				return;
+			}
+			event.preventDefault();
+			this.toggleWrapSelection(textareaEl, wrap[0], wrap[1], onChange);
+		});
+	}
+
 	private insertIntoTextarea(
 		textareaEl: HTMLTextAreaElement,
 		text: string,
@@ -1556,13 +1602,55 @@ export class MemosView extends ItemView {
 	): Promise<void> {
 		const imageFile = this.getPastedImageFile(event);
 		if (!imageFile) {
+			this.handleRichTextPaste(event, textareaEl, onChange);
 			return;
 		}
 
 		event.preventDefault();
+		await this.insertImageFile(imageFile, textareaEl, sourcePath, onChange);
+	}
+
+	/** 富文本粘贴:剪贴板含 HTML 时转为 Markdown 插入(链接/加粗等格式得以保留) */
+	private handleRichTextPaste(
+		event: ClipboardEvent,
+		textareaEl: HTMLTextAreaElement,
+		onChange?: (value: string) => void,
+	): void {
+		const clipboardData = event.clipboardData;
+		if (!clipboardData) {
+			return;
+		}
+		const html = clipboardData.getData("text/html");
+		if (!html.trim()) {
+			return;
+		}
+
+		let markdown: string;
+		try {
+			markdown = htmlToMarkdown(html);
+		} catch (error) {
+			console.error("Failed to convert pasted HTML to Markdown", error);
+			return;
+		}
+		// 转换结果与纯文本一致时走默认粘贴(保留原生撤销)
+		if (!markdown.trim() || markdown.trim() === clipboardData.getData("text/plain").trim()) {
+			return;
+		}
+
+		event.preventDefault();
+		insertTextAtCaret(textareaEl, markdown);
+		onChange?.(textareaEl.value);
+	}
+
+	/** 把图片文件插入输入框:按设置上传图床/PicGo,失败回退保存到本地仓库 */
+	private async insertImageFile(
+		imageFile: File,
+		textareaEl: HTMLTextAreaElement,
+		sourcePath: string,
+		onChange?: (value: string) => void,
+	): Promise<void> {
 		const selectionStart = textareaEl.selectionStart ?? textareaEl.value.length;
 		const selectionEnd = textareaEl.selectionEnd ?? textareaEl.value.length;
-		const currentValue = textareaEl.value;
 		try {
 			// 图床模式:先上传到图床;上传失败或配置缺失时回退到本地仓库
 			let markdownLink: string | null = null;
@@ -1581,18 +1669,53 @@ export class MemosView extends ItemView {
 				markdownLink = this.createAttachmentEmbedMarkdown(attachmentFile, sourcePath);
 			}
 
-			const nextValue = `${currentValue.slice(0, selectionStart)}${markdownLink}${currentValue.slice(selectionEnd)}`;
-			textareaEl.value = nextValue;
-			onChange?.(nextValue);
 			textareaEl.focus();
-			const nextCursor = selectionStart + markdownLink.length;
-			textareaEl.setSelectionRange(nextCursor, nextCursor);
-			textareaEl.dispatchEvent(new Event("input", { bubbles: true }));
+			textareaEl.setSelectionRange(selectionStart, selectionEnd);
+			insertTextAtCaret(textareaEl, markdownLink);
+			onChange?.(textareaEl.value);
 			new Notice(uploadedToImageHost ? t("notices.imageHostUploaded") : t("notices.imageSaved"));
 		} catch (error) {
 			console.error("Failed to handle pasted image", error);
 			new Notice(t("notices.imageSaveFailed"));
 		}
+	}
+
+	/** 拖放图片文件到输入框时插入图片(与粘贴共用上传/保存逻辑) */
+	private bindImageDrop(
+		textareaEl: HTMLTextAreaElement,
+		sourcePath: string,
+		onChange?: (value: string) => void,
+	): void {
+		textareaEl.addEventListener("dragover", (event) => {
+			if (this.getDroppedImageFile(event)) {
+				event.preventDefault();
+			}
+		});
+		textareaEl.addEventListener("drop", (event) => {
+			const imageFile = this.getDroppedImageFile(event);
+			if (!imageFile) {
+				return;
+			}
+			event.preventDefault();
+			event.stopPropagation();
+			void this.insertImageFile(imageFile, textareaEl, sourcePath, onChange);
+		});
+	}
+
+	private getDroppedImageFile(event: DragEvent): File | null {
+		const files = event.dataTransfer?.files;
+		if (!files?.length) {
+			return null;
+		}
+
+		for (let index = 0; index < files.length; index += 1) {
+			const file = files.item(index);
+			if (file?.type.startsWith("image/")) {
+				return file;
+			}
+		}
+
+		return null;
 	}
 
 	/** 通过本地 PicGo/PicList 服务器上传:发送空 POST,由 PicGo 自行读取剪贴板中的图片;成功时返回 Markdown 图片链接,失败时提示并返回 null */
@@ -1726,6 +1849,29 @@ export class MemosView extends ItemView {
 			replacement = selectedText;
 			nextSelectionStart = start - prefix.length;
 			nextSelectionEnd = nextSelectionStart + selectedText.length;
+		} else if (selectedText.includes("\n")) {
+			// 多行选区:逐行包裹/解包(Markdown 强调标记不能跨行生效),空行保持不变
+			const lines = selectedText.split("\n");
+			const contentLines = lines.filter((line) => line.trim().length > 0);
+			const allWrapped = contentLines.length > 0
+				&& contentLines.every((line) => line.startsWith(prefix) && line.endsWith(suffix));
+			replacement = lines
+				.map((line) => {
+					if (!line.trim()) {
+						return line;
+					}
+					if (allWrapped) {
+						return line.slice(prefix.length, line.length - suffix.length);
+					}
+					// 已包裹的行不重复包裹
+					if (line.startsWith(prefix) && line.endsWith(suffix)) {
+						return line;
+					}
+					return `${prefix}${line}${suffix}`;
+				})
+				.join("\n");
+			nextSelectionStart = start;
+			nextSelectionEnd = start + replacement.length;
 		} else if (selectedText.startsWith(prefix) && selectedText.endsWith(suffix)) {
 			const unwrapped = selectedText.slice(prefix.length, selectedText.length - suffix.length);
 			replacement = unwrapped;
@@ -1786,9 +1932,15 @@ export class MemosView extends ItemView {
 		const lineEnd = lineEndIndex === -1 ? currentValue.length : lineEndIndex;
 		const selectedBlock = currentValue.slice(lineStart, lineEnd);
 		const lines = selectedBlock.split("\n");
-		const shouldRemove = lines.every((line) => line.startsWith(prefix));
+		// 在缩进之后加/减前缀,保留嵌套层级
+		const shouldRemove = lines.every((line) => line.replace(/^\s+/, "").startsWith(prefix));
 		const formattedBlock = lines
-			.map((line) => (shouldRemove ? line.slice(prefix.length) : `${prefix}${line}`))
+			.map((line) => {
+				const match = line.match(/^(\s*)(.*)$/);
+				const indent = match?.[1] ?? "";
+				const rest = match?.[2] ?? line;
+				return shouldRemove ? indent + rest.slice(prefix.length) : `${indent}${prefix}${rest}`;
+			})
 			.join("\n");
 
 		textareaEl.focus();
@@ -1811,10 +1963,19 @@ export class MemosView extends ItemView {
 		const lineEnd = lineEndIndex === -1 ? currentValue.length : lineEndIndex;
 		const selectedBlock = currentValue.slice(lineStart, lineEnd);
 		const lines = selectedBlock.split("\n");
-		const orderedPattern = /^\d+\.\s+/;
+		// 兼容 "1." 与 "1)" 两种有序列表风格,在缩进之后加/减序号
+		const orderedPattern = /^(\s*)\d{1,3}[.)]\s+/;
 		const shouldRemove = lines.every((line) => orderedPattern.test(line));
 		const formattedBlock = lines
-			.map((line, index) => (shouldRemove ? line.replace(orderedPattern, "") : `${index + 1}. ${line}`))
+			.map((line, index) => {
+				if (shouldRemove) {
+					return line.replace(orderedPattern, "$1");
+				}
+				const match = line.match(/^(\s*)(.*)$/);
+				const indent = match?.[1] ?? "";
+				const rest = match?.[2] ?? line;
+				return `${indent}${index + 1}. ${rest}`;
+			})
 			.join("\n");
 
 		textareaEl.focus();
@@ -2375,6 +2536,14 @@ export class MemosView extends ItemView {
 		this.bindTextareaTagSuggest(textareaEl, tagSuggestEl, (value) => {
 			this.inlineEditorValue = value;
 		});
+		bindListEditing(textareaEl);
+		this.bindFormatShortcuts(textareaEl, (value) => {
+			this.inlineEditorValue = value;
+		});
+		this.bindImageDrop(textareaEl, memo.sourcePath, (value) => {
+			this.inlineEditorValue = value;
+			this.autosizeTextarea(textareaEl);
+		});
 
 		const actionsEl = footerEl.createDiv({ cls: "memos-inline-editor-actions" });
 		const counterEl = actionsEl.createDiv({
@@ -2731,19 +2900,6 @@ export class MemosView extends ItemView {
 		openMemoShareModal(this.app, memo, this.plugin.settings.shareTitle);
 	}
 
-	private async beginEditingMemo(memo: MemoEntry): Promise<void> {
-		this.editingMemo = memo;
-		this.composerValue = memo.content;
-		this.isComposerExpanded = true;
-		await this.render();
-
-		const textarea = this.contentEl.find(".memos-composer-input");
-		if (textarea instanceof HTMLTextAreaElement) {
-			textarea.focus();
-			textarea.setSelectionRange(textarea.value.length, textarea.value.length);
-		}
-	}
-
 	private async beginInlineEditingMemo(memo: MemoEntry): Promise<void> {
 		this.inlineEditingMemoId = memo.id;
 		this.inlineEditorValue = memo.content;
@@ -2774,24 +2930,16 @@ export class MemosView extends ItemView {
 			return;
 		}
 
-		const memoBeingEdited = this.editingMemo;
 		const content = this.composerValue;
 		this.composerValue = "";
-		this.editingMemo = null;
-		this.isComposerExpanded = false;
 
 		this.clearComposerInput();
 		if (Platform.isPhone) {
 			this.setComposerCollapsed(true);
 		}
 
-		if (memoBeingEdited) {
-			await this.plugin.updateMemoEntry(memoBeingEdited, content, { refresh: false });
-			new Notice(t("notices.memoUpdated"));
-		} else {
-			await this.plugin.appendMemoToToday(content, { refresh: false });
-			new Notice(t("notices.savedToToday"));
-		}
+		await this.plugin.appendMemoToToday(content, { refresh: false });
+		new Notice(t("notices.savedToToday"));
 
 		await this.refreshMemoStream();
 	}
